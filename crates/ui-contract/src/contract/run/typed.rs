@@ -10,7 +10,7 @@ use crate::contract::{
     Access, BodyCx, Collection, Common, Component, Container, Cx, Inner, Internal, ItemFn, Meta, OverlayUi, Resolved, Show, TipFn, Validity, ValueOf,
 };
 use crate::primitives::{FaceRecord, face_id};
-use crate::runtime::access::{Politeness, SetPosition};
+use crate::runtime::access::{Politeness, Role, SetPosition};
 use crate::runtime::commands::{self, ResolvedCommand};
 use crate::runtime::env::{AppValues, Env, Message, ThemeScope};
 use crate::runtime::focus;
@@ -436,11 +436,11 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn paint(&mut self, ui: &mut Ui, env: &Env) {
-        self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+        self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style, C::ROLE), self.cx);
     }
 
     fn paint_over(&mut self, ui: &mut Ui, env: &Env) {
-        self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+        self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style, C::ROLE), self.cx);
     }
 
     fn settle_values(&mut self) -> steps::ValueEdit {
@@ -848,8 +848,15 @@ pub(crate) fn paint_face<C: Show>(
     // A face shows its own inputs as `steps::state` reads them for a component: a checked check box takes the on
     // look, a selected face the selected one.
     let flags = part_state.flags | source.flags | steps::value_flags(&face, &cx);
-    let on = f32::from(u8::from(flags.intersects(crate::style::Flags::ON) || source.on_look));
-    let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));
+    let on = flags.intersects(Flags::ON) || source.on_look;
+    let state = if let Some(stage) = source.button_stage.filter(|_| C::ROLE == Role::BUTTON) {
+        let driver = crate::runtime::motion::Driver { stage, base: id, policy: env.motion };
+        let targets = [source.result.hovered, source.result.pressed() || flags.contains(Flags::OPEN), on, source.focus.is_some()];
+        let [hover, press, checked, focus] = driver.button_face(targets, part_state.is_disabled() || source.faded, flags.contains(Flags::OPEN));
+        StateSet::new(part_state.state, flags, crate::style::StateMix::new(hover, press, checked)).with_focus_mix(focus)
+    } else {
+        StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on))))
+    };
     cx.core.state = state;
     cx.core.stated = true;
     cx.core.ink = steps::surface_ink(StyleView::surface(&*style), &state, env.ink);
@@ -865,6 +872,7 @@ pub(crate) fn paint_face<C: Show>(
             id,
             rect,
             record: &cx.core.paint,
+            button_stage: None,
             results: &results,
             response: source.response,
             active: None,
@@ -1071,8 +1079,8 @@ pub(crate) fn member_show<C: Show>(
     let fade = steps::fade(ui, env, cx.core);
     steps::paint_surface(ui, env, cx.core, &*style);
     steps::paint_part_layers(ui, env, cx.core);
-    item.paint(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
-    item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
+    item.paint(&mut super::paint_ui(ui, env, cx.core, &*style, C::ROLE), &cx);
+    item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style, C::ROLE), &cx);
     steps::unfade(ui, cx.core, fade);
     ui.set_clip_rect(outer_clip);
     if node.reported {
